@@ -68,7 +68,7 @@ async function main() {
   }
 
   // 2. 创建 Release（同名已存在则复用其 id）
-  const desc = [
+  let desc = [
     `## ${BRAND} ${tag}`,
     '',
     '> **只是想用它，不想看代码？** 滑到本页最底部，点 '
@@ -648,6 +648,18 @@ async function main() {
     '- 分组支持自定义颜色：预设色 + 系统取色器自由取色，全站视觉标识同步',
     '- 新增第 14~16 轮冒烟回归（多任务隔离 / 趋势档位 / 润色反馈 / 取色器），数据库测试 118 项',
   ].join('\n');
+  // Gitee 的 releases.description 是 TEXT（64 KiB）：超出后 MySQL 会从 multibyte 字符中间
+  // 截断，报 "Incorrect string value"，看起来像乱码问题其实是长度问题（v2.14.0 踩到）。
+  // 按「### vX.Y.Z 更新」小节整段裁历史，不切断字符，并留 5 KiB 余量。
+  const MAX_DESC_BYTES = 60 * 1024;
+  if (Buffer.byteLength(desc, 'utf8') > MAX_DESC_BYTES) {
+    const sections = desc.split(/\n(?=### v)/);
+    while (sections.length > 1 && Buffer.byteLength(sections.join('\n'), 'utf8') > MAX_DESC_BYTES) {
+      sections.pop();
+    }
+    desc = sections.join('\n').trimEnd()
+      + '\n\n> 更早版本的更新记录见仓库历史 Release。';
+  }
 
   let releaseId = null;
   const findRes = await fetch(`${API}/repos/${owner}/${repo}/releases/tags/${tag}?access_token=${encodeURIComponent(token)}`);
