@@ -279,6 +279,21 @@ function registerIpc() {
   ipcMain.handle('recur:remove', withDb((id) => db.deleteRecurringRule(id), { notify: true }));
   ipcMain.handle('recur:skips', withDb((id) => db.listSkips(id)));
   ipcMain.handle('recur:clearSkips', withDb((id) => decorateRule(db.clearSkips(id)), { notify: true }));
+  // 日程视图的「只改这一天」：与 skips 平行，一次取全 / 按日写 / 按日清 / 整条清
+  ipcMain.handle('recur:overrides', withDb((id) => db.listOverrides(id == null ? null : Number(id))));
+  ipcMain.handle('timeline:instances', withDb((f) => db.listScheduleInstances(f && f.from, f && f.to)));
+  ipcMain.handle('recur:setOverride', withDb((id, date, patch) => {
+    db.setOverride(id, date, patch || {}, { today: (patch && patch.today) || undefined });
+    return db.listOverrides(id);
+  }, { notify: true }));
+  ipcMain.handle('recur:clearOverride', withDb((id, date) => {
+    db.clearOverride(id, date, { today: date });
+    return db.listOverrides(id);
+  }, { notify: true }));
+  ipcMain.handle('recur:clearOverrides', withDb((id) => {
+    db.clearOverrides(id);
+    return db.listOverrides(id);
+  }, { notify: true }));
   // 详情抽屉 / 习惯面板用：按任务查规则、读打卡历史、补打卡、跳过某一天
   ipcMain.handle('recur:forTask', withDb((taskId) => {
     const t = db.getTask(taskId);
@@ -1348,7 +1363,7 @@ function registerIpc() {
   // encourager：上班鼓励器的玩法与隐私配置（不存月薪，月薪一律读 tool.salary）。零 DB 迁移。
   // recorder：录制分片时长（会议纪要界面配置，录音 / 录屏两条入口共用）。零 DB 迁移。
   // taskDate：计划模式（{ rangeMode:boolean }，默认 true=起止日期段；false=单截止日期）。零 DB 迁移。
-  const TOOL_PREF_KEYS = ['calendar', 'encourager', 'recorder', 'taskDate'];
+  const TOOL_PREF_KEYS = ['calendar', 'timeline', 'encourager', 'recorder', 'taskDate'];
   ipcMain.handle('ui:getToolPref', (_e, key) => {
     const k = TOOL_PREF_KEYS.includes(String(key || '')) ? String(key) : '';
     if (!k) return null;

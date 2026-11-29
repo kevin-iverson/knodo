@@ -1,6 +1,6 @@
 {
   "name": "todo-desktop",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "description": "Knodo — 知识化待办（Knowledge + Todo）桌面应用（Electron + SQLite，本地存储 + AI 报告）",
   "main": "main/main.js",
   "author": {
@@ -61,6 +61,9 @@
     "verify:meeting-rename": "node scripts/verify-meeting-rename.js",
     "verify:recorder-split": "node scripts/verify-recorder-split.js",
     "verify:kb-calendar-panel": "node scripts/verify-kb-calendar-panel.js",
+    "verify:timeline": "node scripts/verify-timeline.js",
+    "verify:timeline-drag": "node scripts/verify-timeline-drag.js",
+    "verify:timeline-actions": "node scripts/verify-timeline-actions.js",
     "shots": "node scripts/shots.js",
     "figures": "electron scripts/marketing-figures.js",
     "verify:complete-fx": "node scripts/verify-complete-fx.js",

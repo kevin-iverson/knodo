@@ -48,6 +48,8 @@ import { initTheme as initThemeState, getTheme, setThemeHook } from './theme.js'
 // 标题栏「日 / 月 盘」：两态明暗开关（视觉在 CSS，这里只管点击与回显）
 import { initThemeSwitch } from './theme-switch.js';
 import { renderCalendar, setCalendarHandlers, openCalendar, backToList, disposeCalendar } from './calendar.js';
+// 日程时间轴（日 / 周 / 月）：与日历平行的独立视图，入口在日历右侧
+import { renderTimeline, setTimelineHandlers, openTimeline, disposeTimeline } from './timeline.js';
 // 完成反馈的互斥闸门 + 点赞动画：效果播完才允许刷新/排序，见文件头注释
 import { beginFx, endFx, isFxBusy, whenFxIdle, playLikeFx } from './like-fx.js';
 import {
@@ -94,6 +96,7 @@ const VIEW_META = {
   today: vmeta('今天', '今天 + 已逾期', '今天或已逾期的进行中任务（按计划完成日期）'),
   // 一级视图：侧栏「今天」下面的「日历」；描述由 calendar.js 按当月 / 当周统计动态写入
   calendar: vmeta('日历', '', '按日负载排布任务，月 / 周缩放，拖拽即可改期'),
+  timeline: vmeta('日程', '', '日 / 周 / 月看每个时间点做什么、做到几点'),
   upcoming: vmeta('即将到期', '计划完成日期在今天或之后的任务'),
   // 「未完成」= 全部进行中任务，跨分组汇总，逾期也在里面（与「即将到期」互补：一个看将来，一个看欠账）
   unfinished: vmeta('未完成', '所有还没勾掉的任务（含逾期 / 未排期）'),
@@ -210,6 +213,14 @@ export async function init() {
   });
   // 日历视图：把「切视图 / 重绘 / 提示 / 打开详情」作为回调注入，避免 calendar.js 反向 import ui.js
   setCalendarHandlers({
+    toast,
+    render: () => render(),
+    renderSidebar: () => renderSidebar(),
+    refresh: () => { renderSidebar(); render(); },
+    openTaskDetail: (id) => openDetail(id),
+  });
+  // 日程视图：与日历同一套回调注入，timeline.js 不反向 import ui.js
+  setTimelineHandlers({
     toast,
     render: () => render(),
     renderSidebar: () => renderSidebar(),
@@ -504,6 +515,15 @@ function bindStaticEvents() {
     }
   });
 
+  // 全局快捷键 Ctrl+Alt+T：日程时间轴（再按一次回进入前的任务列表）
+  api.on('ui:timeline', () => {
+    if (state.view === 'timeline') backToList(lastListView);
+    else {
+      if (TASK_VIEWS.includes(state.view)) lastListView = state.view;
+      openTimeline();
+    }
+  });
+
   // 全局快捷键 Ctrl+Alt+J：进侧栏「📔 日记」。插件关闭时主进程根本不转发这条事件，
   // 所以这里不必再判开关；已经在日记页就不动（避免把正在写的那格刷掉）。
   api.on('ui:journal', () => {
@@ -725,6 +745,7 @@ async function render() {
   // 离开笔记视图时销毁编辑器：整页 innerHTML 重建后，旧的自动保存器会继续写库
   if (lastView === 'notes' && state.view !== 'notes') disposeNotes();
   if (lastView === 'calendar' && state.view !== 'calendar') disposeCalendar();
+  if (lastView === 'timeline' && state.view !== 'timeline') disposeTimeline();
   lastView = state.view;
   // 插件视图（工时）：标题 / 描述由插件给；插件未开启时拿不到 extView，
   // 但「工时」入口是常驻的（在标题栏），所以这里另给一份固定 meta + 未启用引导页，
@@ -752,6 +773,7 @@ async function render() {
   // 日历仍收起筛选栏（有自己的负载图例与控件）。
   const isTaskView = TASK_VIEWS.includes(state.view);
   const isCalendar = state.view === 'calendar';
+  const isTimeline = state.view === 'timeline';
   // 新建编辑行是列表的尾项（在 #view 内），离开任务视图时随重绘一起消失，
   // 不需要额外的收起动作 —— 这里只保留一句提示，免得后来人再去找那个面板。
   // 工时页有自己的工具栏（＋补录/导出/分组/范围），顶栏那排（搜索/AI/笔记/备份/录制/新建）
@@ -777,6 +799,7 @@ async function render() {
   if (state.view === 'reports') { await renderReports(); return; }
   if (state.view === 'notes') { await renderNotes(); return; }
   if (isCalendar) { await renderCalendar(); return; }
+  if (isTimeline) { await renderTimeline(); return; }
   // force：视图切换不等完成反馈 —— 点侧栏必须立刻切走
   await renderTasks({ force: true });
 }
@@ -1675,6 +1698,7 @@ function hasTimeFilter() {
 async function renderTasks(opts = {}) {
   // #view 是共享容器：日历态下任何误调（应用内快捷键、外部刷新）都不能把日历整块冲成列表
   if (state.view === 'calendar') { await renderCalendar(); return; }
+  if (state.view === 'timeline') { await renderTimeline(); return; }
   // 统计 / AI 报告 / 检索 / 会议 / 笔记同样共用 #view：后台回调里的误调不能把当前视图
   // 整块换成任务列表。想展示任务列表的入口都必须先改 state.view（ensureTaskView 等）再刷。
   if (!TASK_VIEWS.includes(state.view)) return;

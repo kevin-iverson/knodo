@@ -1,0 +1,270 @@
+/* ------------------------------------------------------------------
+ * 日程时间轴（日 / 周 / 月）
+ * 视觉主张：仪器盘，不是卡片墙。等宽时刻刻度 + 细网格线 + 分组色时间块；
+ * 唯一“响”的元素是冲突警示与“现在”红线。全部纯 CSS，无位图。
+ * 颜色只从主题令牌派生，深浅 / 故宫风格下都不出现冷白块。
+ * ------------------------------------------------------------------ */
+
+.tl-wrap {
+  --tl-line: var(--border);
+  --tl-ink: rgb(var(--text-rgb));
+  --tl-ink2: rgb(var(--text2-rgb));
+  --tl-ink3: rgb(var(--text3-rgb));
+  --tl-ground: var(--bg-ground);
+  --tl-panel: var(--bg-panel);
+  --tl-alert: #e5484d;
+  display: flex;
+  flex-direction: column;
+  /* 撑满 #view 的可用高度：24 小时轴有 1248px，让它自己滚，
+     顶栏与右栏保持固定，否则滚到下午就看不到「今天 / 日周月」了 */
+  height: 100%;
+  min-height: 0;
+  color: var(--tl-ink);
+  font-size: 13px;
+}
+
+.tl-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  gap: 14px;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
+}
+@media (max-width: 1080px) {
+  .tl-layout { grid-template-columns: minmax(0, 1fr); }
+  /* 单列时右栏落到时间轴下方，交回页面滚动，不要两个内滚容器抢手势 */
+  .tl-wrap { height: auto; }
+  .tl-body, .tl-side { overflow: visible; }
+}
+
+.tl-board {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--tl-line);
+  border-radius: 12px;
+  background: var(--tl-ground);
+  overflow: hidden;
+}
+
+/* 顶栏：导航 + 三档分段 */
+.tl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--tl-line);
+  background: var(--tl-panel);
+}
+.tl-nav { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tl-title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-arrow {
+  width: 28px; height: 28px; border: 1px solid var(--tl-line); border-radius: 7px;
+  background: transparent; color: var(--tl-ink); font-size: 18px; line-height: 1; cursor: pointer;
+}
+.tl-arrow:hover { background: var(--bg-hover); }
+.tl-head-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.tl-today {
+  border: 1px solid var(--tl-line); border-radius: 7px; background: transparent;
+  color: var(--tl-ink2); font-size: 12px; padding: 5px 10px; cursor: pointer;
+}
+.tl-today:hover { background: var(--bg-hover); }
+.tl-seg { display: inline-flex; border: 1px solid var(--tl-line); border-radius: 8px; overflow: hidden; }
+.tl-seg button {
+  border: 0; background: transparent; color: var(--tl-ink2);
+  font-size: 12px; padding: 5px 12px; cursor: pointer;
+}
+.tl-seg button + button { border-left: 1px solid var(--tl-line); }
+.tl-seg button.is-on { background: var(--bg-active); color: var(--tl-ink); font-weight: 500; }
+
+/* 网格：左侧刻度 + 一列 / 七列。滚动发生在这里，顶栏不动 */
+.tl-body { padding: 0; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.tl-grid { display: flex; flex-direction: column; }
+.tl-grid-body { display: grid; grid-template-columns: 52px repeat(var(--tl-cols, 1), minmax(0, 1fr)); }
+.tl-wrap[data-mode="day"] .tl-grid-body { grid-template-columns: 52px minmax(0, 1fr); }
+.tl-wrap[data-mode="week"] .tl-grid-body { grid-template-columns: 52px repeat(7, minmax(0, 1fr)); }
+.tl-gutter { position: relative; border-right: 1px solid var(--tl-line); }
+.tl-ticks { position: absolute; inset: 0; pointer-events: none; }
+.tl-gutter-ticks { position: relative; height: 100%; }
+.tl-tick { position: absolute; left: 0; right: 0; height: 1px; background: var(--tl-line); opacity: .8; }
+.tl-tick span {
+  position: absolute; right: 8px; top: -7px; font-size: 11px;
+  font-variant-numeric: tabular-nums; color: var(--tl-ink3); background: var(--tl-ground); padding: 0 3px;
+}
+/* 主体内那套刻度只用来画小时线：文字只在左侧 gutter 出现一次，
+   否则左右两列时间重复，视觉上还各占一行位置 */
+.tl-col-body .tl-tick { background: color-mix(in srgb, var(--tl-ink3) 45%, transparent); opacity: 1; }
+.tl-col-body .tl-tick span { display: none; }
+.tl-col { position: relative; min-width: 0; border-right: 1px solid var(--tl-line); }
+.tl-col:last-child { border-right: 0; }
+.tl-col-head {
+  padding: 8px 10px; font-size: 12px; color: var(--tl-ink2);
+  border-bottom: 1px solid var(--tl-line); background: var(--tl-panel);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tl-col-head small { font-variant-numeric: tabular-nums; opacity: .7; }
+.tl-col-head.is-today { color: var(--primary); font-weight: 500; }
+.tl-grid-head {
+  display: grid; grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--tl-line);
+  /* 时间轴自己滚，表头必须钉住：否则滚到下午就不知道哪一列是哪天 */
+  position: sticky; top: 0; z-index: 5;
+  background: var(--tl-panel);
+}
+.tl-grid-head .tl-gutter { border-right: 1px solid var(--tl-line); }
+.tl-col-body {
+  position: relative;
+  height: calc(24 * 60 / 30 * 26px);
+  overflow: hidden;
+}
+.tl-slot-grid {
+  position: absolute; inset: 0;
+  background-image: linear-gradient(to bottom, var(--tl-line) 1px, transparent 1px);
+  background-size: 100% 26px;
+  opacity: .35;
+  cursor: crosshair;
+}
+
+/* 时间块：唯一的主角 */
+.tl-block {
+  position: absolute; left: 5px; right: 5px;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 4px 7px 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--tl-c) 48%, transparent);
+  border-left: 3px solid var(--tl-c);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--tl-c) 20%, var(--tl-panel));
+  overflow: hidden;
+  cursor: grab;
+  transition: filter .12s ease, box-shadow .12s ease;
+}
+.tl-block:hover { filter: brightness(.98); box-shadow: 0 1px 6px rgb(0 0 0 / .10); }
+.tl-block:active { cursor: grabbing; }
+.tl-block-time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--tl-ink2); }
+.tl-block-title { font-size: 12px; font-weight: 500; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 30 分钟的块只有 22px 高，两行放不下 → 时间与标题并排，标题不能被裁掉 */
+.tl-block.is-short { flex-direction: row; align-items: baseline; gap: 6px; padding: 2px 7px 2px 9px; }
+.tl-block.is-short .tl-block-time { flex: 0 0 auto; font-size: 10.5px; }
+.tl-block.is-short .tl-block-title { flex: 1 1 auto; min-width: 0; }
+
+.tl-block.is-dragging { opacity: .32; }
+.tl-block.is-done { opacity: .55; }
+.tl-block.is-done .tl-block-title { text-decoration: line-through; }
+.tl-block.is-over::after {
+  content: '改'; position: absolute; right: 4px; top: 3px;
+  font-size: 10px; color: var(--primary); border: 1px solid currentColor; border-radius: 3px; padding: 0 2px;
+}
+.tl-block-mark { position: absolute; right: 5px; bottom: 3px; font-size: 11px; color: var(--tl-ink3); }
+.tl-block.is-compact .tl-block-time { display: none; }
+.tl-block.is-compact { padding: 3px 5px; }
+/* 周档列窄（约 56px），标题只截前两个字等于没信息 → 允许折到第二行 */
+.tl-block.is-compact .tl-block-title {
+  white-space: normal; word-break: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  line-height: 1.25;
+}
+.tl-block.is-compact .tl-block-mark { display: none; }
+
+/* 拖动落点：虚线框 + 实时时间段，拖到哪儿立刻知道会落到几点几分 */
+.tl-ghost {
+  position: absolute; left: 5px; right: 5px;
+  display: flex; align-items: center; justify-content: center;
+  border: 1.5px dashed rgb(var(--primary-rgb) / .85);
+  border-radius: 5px;
+  background: rgb(var(--primary-rgb) / .10);
+  color: rgb(var(--primary-rgb));
+  font-size: 11px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 6;
+  white-space: nowrap;
+}
+
+/* 现在线：一条红线 + 左端圆点，唯一动态元素 */
+.tl-now {
+  position: absolute; left: 0; right: 0; height: 1px;
+  background: var(--tl-alert); z-index: 4; pointer-events: none;
+}
+.tl-now::before {
+  content: ''; position: absolute; left: -3px; top: -3px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--tl-alert);
+}
+
+/* 月档：时刻胶囊，不是 30 天时间轴 */
+.tl-mweeks {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--tl-line); background: var(--tl-panel);
+  position: sticky; top: 0; z-index: 5;
+}
+.tl-mweeks span { padding: 7px 10px; font-size: 12px; color: var(--tl-ink2); }
+.tl-mgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.tl-mcell {
+  /* 84px × 5 行 + 表头刚好放进内容区：常见月份不出现「只差一点」的滚动条 */
+  min-height: 84px; padding: 6px; border-right: 1px solid var(--tl-line); border-bottom: 1px solid var(--tl-line);
+  overflow: hidden;
+}
+.tl-mcell.is-pad { background: var(--bg-hover); opacity: .5; }
+.tl-mcell.is-today { background: color-mix(in srgb, var(--primary) 7%, transparent); }
+.tl-mcell.is-past { opacity: .65; }
+.tl-mday { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--tl-ink2); margin-bottom: 4px; }
+.tl-mwarn { color: var(--tl-alert); font-weight: 500; margin-left: 4px; }
+.tl-mchips { display: flex; flex-direction: column; gap: 3px; }
+.tl-mchip {
+  display: block; padding: 2px 5px; border-left: 2px solid var(--tl-c);
+  border-radius: 3px; background: color-mix(in srgb, var(--tl-c) 10%, transparent);
+  font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tl-mmore { font-size: 11px; color: var(--tl-ink3); }
+
+/* 右栏：当日清单 / 冲突 / 待定时池。自己滚，不跟随时间轴 */
+.tl-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
+.tl-side-card {
+  border: 1px solid var(--tl-line); border-radius: 12px; background: var(--tl-panel); padding: 12px 14px;
+}
+.tl-side-title { display: flex; justify-content: space-between; font-size: 13px; font-weight: 500; margin-bottom: 10px; }
+.tl-side-title span { font-size: 11px; font-weight: 400; color: var(--tl-ink3); font-variant-numeric: tabular-nums; }
+.tl-side-list { display: flex; flex-direction: column; gap: 6px; }
+.tl-side-item { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.tl-side-item i { width: 3px; height: 12px; border-radius: 2px; flex-shrink: 0; }
+.tl-side-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-side-time { font-size: 11px; color: var(--tl-ink3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tl-side-item.is-conflict .tl-side-name { color: var(--tl-alert); }
+.tl-conflict {
+  margin-top: 10px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--tl-alert) 45%, transparent);
+  border-radius: 7px; background: color-mix(in srgb, var(--tl-alert) 8%, transparent);
+  color: var(--tl-alert); font-size: 12px;
+}
+.tl-conflict b { font-variant-numeric: tabular-nums; }
+.tl-pool-list { display: flex; flex-direction: column; gap: 5px; }
+.tl-pool-item {
+  padding: 5px 8px; border: 1px solid var(--tl-line); border-radius: 6px;
+  font-size: 12px; cursor: grab; background: var(--tl-ground);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tl-pool-hint { margin-top: 8px; font-size: 11px; color: var(--tl-ink3); }
+.tl-empty { font-size: 12px; color: var(--tl-ink3); padding: 6px 0; }
+
+/* 时刻编辑弹窗：名称 / 时间点 / 持续三个控件同一套尺寸与聚焦态 */
+.tl-edit { display: flex; flex-direction: column; gap: 14px; }
+.tl-edit-row { display: flex; align-items: center; gap: 12px; }
+.tl-edit-row label { width: 64px; flex-shrink: 0; font-size: 13px; color: var(--tl-ink2); }
+.tl-edit-row input[type="text"], .tl-edit-row input[type="time"], .tl-edit-row select, .tl-edit-row input[type="number"] {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-panel); color: var(--tl-ink);
+  font: inherit; font-size: 13px; outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.tl-edit-row input::placeholder { color: var(--tl-ink3); }
+.tl-edit-row input:hover, .tl-edit-row select:hover { border-color: color-mix(in srgb, var(--primary) 42%, var(--border)); }
+.tl-edit-row input:focus, .tl-edit-row select:focus {
+  border-color: var(--primary); box-shadow: 0 0 0 3px rgb(var(--primary-rgb) / .14);
+}
+.tl-edit-row select { cursor: pointer; }
+.tl-edit-row input[type="number"] { flex: 0 0 92px; max-width: 92px; }
+.tl-edit-scope { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border: 1px solid var(--tl-line); border-radius: 8px; }
+.tl-edit-scope label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.tl-edit-note { font-size: 12px; color: var(--tl-ink3); line-height: 1.6; }

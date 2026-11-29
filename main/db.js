@@ -534,7 +534,38 @@ const MIGRATIONS = [
       if (!cols.includes(name)) d.exec(`ALTER TABLE reports ADD COLUMN ${name} ${def}`);
     }
   },
+  // v22：日程时间轴。tasks 增加「本地时刻 + 时长」两个字段（一次性任务直接写；
+  // 重复任务由规则 / 单次例外派生写入），recurrence_overrides 存「只改这一天」的覆盖值。
+  // 与 recurrence_skips（跳过某天）平行：一个是「这天不做」，一个是「这天换个时间」。
+  // 结构由 ensureScheduleSchema() 保持幂等，init() 每次启动还会再校正一次：
+  // 版本号一旦被推到 22（开发期 index 21 被别的迁移占用过），这里就再也轮不到，
+  // 老库会留下「user_version=22 但没有 schedule_start」的错配（真实踩过）。
+  (d) => { ensureScheduleSchema(d); },
 ];
+
+/**
+ * 日程时间轴结构（v22）——幂等 DDL，可重复调用。
+ *
+ * 为什么不只靠迁移循环：`for (v = user_version; v < MIGRATIONS.length; v++)` 以单一
+ * user_version 为准，只要版本号先到了 22（哪怕是旧代码 / 别的迁移占位推上去的），
+ * v22 就永远不执行，列与表永久缺失，日程 IPC 直接 `no such column: schedule_start`。
+ * 因此迁移体内与本函数都走同一段幂等 DDL，并在 init() 末尾无条件校正一次。
+ */
+function ensureScheduleSchema(d) {
+  const cols = d.prepare('PRAGMA table_info(tasks)').all().map((c) => c.name);
+  if (!cols.includes('schedule_start')) d.exec('ALTER TABLE tasks ADD COLUMN schedule_start TEXT');
+  if (!cols.includes('duration_min')) {
+    d.exec('ALTER TABLE tasks ADD COLUMN duration_min INTEGER NOT NULL DEFAULT 30');
+  }
+  d.exec(`CREATE TABLE IF NOT EXISTS recurrence_overrides (
+    rule_id         INTEGER NOT NULL,
+    occurrence_date TEXT    NOT NULL,
+    schedule_start  TEXT,
+    duration_min    INTEGER NOT NULL DEFAULT 30,
+    PRIMARY KEY (rule_id, occurrence_date)
+  )`);
+  d.exec('CREATE INDEX IF NOT EXISTS idx_tasks_schedule ON tasks(schedule_start)');
+}
 
 // 初始化状态：失败时记录原因，供 IPC 层返回可读错误而不是抛异常
 let initError = '';
@@ -566,6 +597,12 @@ function init(dbDir, dbFileName = 'todo.db') {
     // migrate() 自身幂等（CREATE IF NOT EXISTS + PRAGMA 判列），代价三条语句。
     try { require('./journal/schema').migrate(db); } catch (e) {
       console.error('[db] 校正日记表结构失败：', e && e.message);
+    }
+    // 同理，且这里已经踩过：user_version 可能已到 22 而 schedule_start / recurrence_overrides
+    // 并不存在（版本号被占位迁移提前推高），日程 IPC 会 `no such column` 且永远不再迁移。
+    // 幂等 DDL 代价三条语句，换「老库自愈」，不给用户留一个打不开的日程页。
+    try { ensureScheduleSchema(db); } catch (e) {
+      console.error('[db] 校正日程表结构失败：', e && e.message);
     }
     initError = '';
     return db;
@@ -647,6 +684,9 @@ function normalizeTask(row) {
   t.recurring_id = t.recurring_id == null ? null : Number(t.recurring_id);
   t.occurrence_date = t.occurrence_date || null;
   t.recur_customized = !!t.recur_customized;
+  // 日程字段：时刻是本地 HH:mm 字符串，时长收敛为合法整数（异常值按 30 分钟兜底）
+  t.schedule_start = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(t.schedule_start || '')) ? t.schedule_start : null;
+  t.duration_min = Math.min(480, Math.max(5, Number(t.duration_min) || 30));
   // 创建时间兜底：v8 迁移已回填过一遍，这里再兜一层，避免 UI 出现空白
   t.created_at = t.created_at || t.updated_at || '';
   try { t.attachments = JSON.parse(t.attachments || '[]'); } catch (e) { t.attachments = []; }
@@ -1082,6 +1122,8 @@ function createTask({
   planStart = null,
   planEnd = null,
   reminderAt = null,
+  scheduleStart = null,
+  durationMin = 30,
   completedAt = null,
   tagIds = [],
   captureDuringFocus = 0,
@@ -1099,10 +1141,13 @@ function createTask({
     const info = db
       .prepare(
         `INSERT INTO tasks (group_id, parent_id, title, notes, attachments, priority, plan_start, plan_end, reminder_at,
-           completed_at, capture_during_focus, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           schedule_start, duration_min, completed_at, capture_during_focus, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(groupId, parentId, title, notes, JSON.stringify(attachments || []), priority, planStart, pe, reminderAt, completedAt, captureDuringFocus ? 1 : 0, max + 1, created, t);
+      .run(groupId, parentId, title, notes, JSON.stringify(attachments || []), priority, planStart, pe, reminderAt,
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(String(scheduleStart || '')) ? scheduleStart : null,
+        Math.min(480, Math.max(5, Number(durationMin) || 30)),
+        completedAt, captureDuringFocus ? 1 : 0, max + 1, created, t);
     const taskId = info.lastInsertRowid;
     setTaskTags(taskId, tagIds);
     return taskId;
@@ -1113,8 +1158,8 @@ function createTask({
 function updateTask(id, patch) {
   const cur = getTask(id);
   if (!cur) return null;
-  // 重复事项：计划开始 / 截止 / 提醒都是规则按发生日派生的（recurrence-rules.js#instanceFields，
-  // 日切由 rollRecurringTask 重算）。这里一律拒写这三个字段 —— 否则详情面板跨过零点还开着，
+  // 重复事项：计划开始 / 截止 / 提醒 / 日程时刻 / 时长都是规则（+ 单次例外）按发生日派生的
+  // （recurrence-rules.js#instanceFields，日切由 rollRecurringTask 重算）。这里一律拒写这五个字段 —— 否则详情面板跨过零点还开着，
   // 改个标题就会把已经推进的发生日连同旧日期一起写回去（P-02）；面板里也不该出现可编辑入口（P-01）。
   // 规则是唯一权威：要改期就改规则（生效日 / 截止日偏移 / 提醒时间）。
   const derived = cur.recurring_id != null;
@@ -1128,12 +1173,16 @@ function updateTask(id, patch) {
     planStart: derived ? cur.plan_start : keep(patch.planStart, cur.plan_start),
     planEnd: derived ? cur.plan_end : keep(patch.planEnd, cur.plan_end),
     reminderAt: derived ? cur.reminder_at : keep(patch.reminderAt, cur.reminder_at),
+    // 日程时刻 / 时长：重复任务由规则 + 单次例外派生，这里也必须拒写（同 plan_*）
+    scheduleStart: derived ? cur.schedule_start : keep(patch.scheduleStart, cur.schedule_start),
+    durationMin: derived ? cur.duration_min : keep(patch.durationMin, cur.duration_min),
     completedAt: patch.completedAt !== undefined ? patch.completedAt : cur.completed_at,
   };
   // recur_customized 已废弃：字段保留只为兼容旧库 / 旧备份，不再写入（日切从不读它）
   db.prepare(
     `UPDATE tasks SET title = ?, notes = ?, attachments = ?, priority = ?, group_id = ?, plan_start = ?, plan_end = ?,
-       reminder_at = ?, reminder_fired = CASE WHEN ? <> reminder_at THEN 0 ELSE reminder_fired END,
+       reminder_at = ?, schedule_start = ?, duration_min = ?,
+       reminder_fired = CASE WHEN ? <> reminder_at THEN 0 ELSE reminder_fired END,
        completed_at = ?, updated_at = ? WHERE id = ?`
   ).run(
     fields.title,
@@ -1144,6 +1193,8 @@ function updateTask(id, patch) {
     fields.planStart,
     fields.planEnd,
     fields.reminderAt,
+    /^([01]\d|2[0-3]):[0-5]\d$/.test(String(fields.scheduleStart || '')) ? fields.scheduleStart : null,
+    Math.min(480, Math.max(5, Number(fields.durationMin) || 30)),
     fields.reminderAt,
     fields.completedAt,
     nowIso(),
@@ -1179,6 +1230,7 @@ function deleteTask(id) {
         .run(target.recurring_id);
       db.prepare('DELETE FROM recurrence_completions WHERE rule_id = ?').run(target.recurring_id);
       db.prepare('DELETE FROM recurrence_skips WHERE rule_id = ?').run(target.recurring_id);
+      db.prepare('DELETE FROM recurrence_overrides WHERE rule_id = ?').run(target.recurring_id);
       db.prepare('DELETE FROM recurring_rules WHERE id = ?').run(target.recurring_id);
     }
   });
@@ -1581,6 +1633,8 @@ function updateRecurringRule(id, p = {}) {
     ).run(f.title, f.notes, f.group_id, f.priority, f.tag_ids, f.rule, f.start_date, f.end_date,
       f.enabled, f.habit, nowIso(), id);
     syncRuleFieldsToTask(cur.task_id, f);
+    // 日程视图「改整条规则」走这里：旧的单次覆盖若留着会让新时刻在个别日期失效
+    if (p.clearOverrides) db.prepare('DELETE FROM recurrence_overrides WHERE rule_id = ?').run(id);
   })();
   rollRecurringTask(id, { today: p.today });
   return getRecurringRule(id, dateU.toDay(p.today) || dateU.todayLocal());
@@ -1610,6 +1664,7 @@ function deleteRecurringRule(id) {
     }
     db.prepare('DELETE FROM recurrence_completions WHERE rule_id = ?').run(id);
     db.prepare('DELETE FROM recurrence_skips WHERE rule_id = ?').run(id);
+    db.prepare('DELETE FROM recurrence_overrides WHERE rule_id = ?').run(id);
     db.prepare('DELETE FROM recurring_rules WHERE id = ?').run(id);
   });
   run();
@@ -1617,8 +1672,11 @@ function deleteRecurringRule(id) {
 }
 
 function listSkips(ruleId) {
-  return db.prepare('SELECT occurrence_date FROM recurrence_skips WHERE rule_id = ? ORDER BY occurrence_date')
-    .all(ruleId).map((r) => r.occurrence_date);
+  return ruleId == null
+    ? db.prepare('SELECT rule_id, occurrence_date FROM recurrence_skips ORDER BY rule_id, occurrence_date').all()
+        .map((r) => `${r.rule_id}|${r.occurrence_date}`)
+    : db.prepare('SELECT occurrence_date FROM recurrence_skips WHERE rule_id = ? ORDER BY occurrence_date')
+        .all(ruleId).map((r) => r.occurrence_date);
 }
 
 function clearSkips(ruleId, opts = {}) {
@@ -1635,10 +1693,133 @@ function skipOccurrence(ruleId, date, opts = {}) {
   return getRecurringRule(ruleId, dateU.toDay(opts.today) || dateU.todayLocal());
 }
 
+/* ---------------- 日程单次例外 ---------------- */
+
+/** 某条规则的全部「只改这一天」覆盖值（日程视图一次性拉全，避免逐日 IPC） */
+function listOverrides(ruleId) {
+  const sql = 'SELECT rule_id, occurrence_date, schedule_start, duration_min FROM recurrence_overrides';
+  return ruleId == null
+    ? db.prepare(`${sql} ORDER BY rule_id, occurrence_date`).all()
+    : db.prepare(`${sql} WHERE rule_id = ? ORDER BY occurrence_date`).all(ruleId)
+        .map((r) => ({ ...r, duration_min: Number(r.duration_min) || 30 }));
+}
+
+function getOverride(ruleId, date) {
+  const day = dateU.toDay(date);
+  if (!day) return null;
+  const row = db.prepare(
+    'SELECT rule_id, occurrence_date, schedule_start, duration_min FROM recurrence_overrides WHERE rule_id = ? AND occurrence_date = ?'
+  ).get(ruleId, day);
+  return row ? { ...row, duration_min: Number(row.duration_min) || 30 } : null;
+}
+
+/** 只改某一天的时刻 / 时长；不动规则，因此其它发生日照旧。scheduleStart=null 表示清掉覆盖 */
+function setOverride(ruleId, date, patch = {}, opts = {}) {
+  const day = dateU.toDay(date);
+  if (!day) throw new Error('发生日期格式不正确');
+  const rule = db.prepare('SELECT task_id FROM recurring_rules WHERE id = ?').get(ruleId);
+  if (!rule) throw new Error('重复规则不存在');
+  const start = patch.scheduleStart === null || patch.scheduleStart === ''
+    ? null
+    : (String(patch.scheduleStart || ''));
+  if (start && !/^([01]\d|2[0-3]):[0-5]\d$/.test(start)) throw new Error('时刻格式应为 HH:mm');
+  const duration = Math.min(480, Math.max(5, Number(patch.durationMin) || 30));
+  db.prepare(
+    `INSERT INTO recurrence_overrides (rule_id, occurrence_date, schedule_start, duration_min)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(rule_id, occurrence_date) DO UPDATE SET
+       schedule_start = excluded.schedule_start, duration_min = excluded.duration_min`
+  ).run(ruleId, day, start, duration);
+  // 若改的正是任务当前展示的那一天，立刻把新值写回任务行（否则要等明天日切才生效）
+  const task = db.prepare('SELECT occurrence_date FROM tasks WHERE id = ?').get(rule.task_id);
+  if (task && task.occurrence_date === day) rollRecurringTask(ruleId, { today: opts.today || day });
+  return getOverride(ruleId, day);
+}
+
+function clearOverride(ruleId, date, opts = {}) {
+  const day = dateU.toDay(date);
+  if (!day) return false;
+  const info = db.prepare('DELETE FROM recurrence_overrides WHERE rule_id = ? AND occurrence_date = ?').run(ruleId, day);
+  if (info.changes > 0) rollRecurringTask(ruleId, { today: opts.today || day });
+  return info.changes > 0;
+}
+
+function clearOverrides(ruleId, opts = {}) {
+  db.prepare('DELETE FROM recurrence_overrides WHERE rule_id = ?').run(ruleId);
+  rollRecurringTask(ruleId, { today: opts.today });
+  return true;
+}
+
 function listCompletions(ruleId) {
   return db.prepare(
     'SELECT occurrence_date, completed_at FROM recurrence_completions WHERE rule_id = ? ORDER BY occurrence_date'
   ).all(ruleId);
+}
+
+/**
+ * 日程视图用：展开 [from, to] 内的所有「时间块」。
+ *
+ * 两条来源归一成同一种块：
+ *  1) 一次性任务：tasks.schedule_start 非空，且 plan_start / plan_end 落在窗口内；
+ *  2) 重复规则：按 occurrences() 展开发生日，逐日查 override 覆盖时刻 / 时长；
+ *     历史日期用 recurrence_completions 回填完成态（当前任务行只代表「这一次」）。
+ *
+ * 只展开窗口，不预生成实例 —— 遵守「一条重复事项 = 一条 tasks 行」的模型铁律。
+ */
+function listScheduleInstances(from, to) {
+  const a = dateU.toDay(from);
+  const b = dateU.toDay(to);
+  if (!a || !b || a > b) return [];
+  const out = [];
+  const oneOffs = db.prepare(
+    `${TASK_SELECT} WHERE t.recurring_id IS NULL AND t.schedule_start IS NOT NULL
+       AND COALESCE(t.plan_start, t.plan_end) BETWEEN ? AND ?`
+  ).all(a, b);
+  for (const t of oneOffs.map(normalizeTask)) {
+    const day = dateU.toDay(t.plan_start || t.plan_end);
+    if (!day) continue;
+    out.push({
+      key: `t:${t.id}`, taskId: t.id, ruleId: null, day,
+      start: t.schedule_start, duration: t.duration_min,
+      title: t.title, priority: t.priority, groupName: t.group_name || '', groupColor: t.group_color || '',
+      completed: !!t.completed, recurring: false, overridden: false,
+    });
+  }
+  const skips = new Set(listSkips());
+  const overrides = new Map(listOverrides().map((o) => [`${o.rule_id}|${o.occurrence_date}`, o]));
+  const completions = new Set(listCompletionsAll({ from: a, to: b }).map((c) => `${c.rule_id}|${c.occurrence_date}`));
+  const groupStmt = db.prepare('SELECT name, color FROM groups WHERE id = ?');
+  const groupCache = new Map();
+  const groupOf = (gid) => {
+    if (gid == null) return { name: '', color: '' };
+    if (!groupCache.has(gid)) groupCache.set(gid, groupStmt.get(gid) || { name: '', color: '' });
+    return groupCache.get(gid);
+  };
+  for (const raw of db.prepare(`${RULE_SELECT} WHERE r.enabled = 1`).all(dateU.todayLocal())) {
+    const rule = normalizeRuleRow(raw);
+    if (rule.task_id == null) continue;
+    const end = dateU.toDay(rule.end_date) || '';
+    const toDay = end && end < b ? end : b;
+    if (toDay < a) continue;
+    const anchor = dateU.toDay(rule.start_date) || a;
+    const days = recurRules.occurrences(rule.rule, a, toDay, anchor);
+    const g = groupOf(rule.group_id);
+    for (const day of days) {
+      if (skips.has(`${rule.id}|${day}`)) continue;
+      const f = recurRules.instanceFields(rule.rule, day);
+      const over = overrides.get(`${rule.id}|${day}`) || null;
+      out.push({
+        key: `r:${rule.id}:${day}`, taskId: rule.task_id, ruleId: rule.id, day,
+        start: over ? over.schedule_start : f.scheduleStart,
+        duration: over ? over.duration_min : f.durationMin,
+        title: rule.title, priority: rule.priority,
+        groupName: g.name, groupColor: g.color,
+        completed: completions.has(`${rule.id}|${day}`),
+        recurring: true, overridden: !!over,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -1724,7 +1905,13 @@ function rollRecurringTask(ruleId, opts = {}) {
   }
   const f = day
     ? recurRules.instanceFields(rule.rule, day)
-    : { planStart: null, planEnd: null, reminderAt: null };
+    : { planStart: null, planEnd: null, reminderAt: null, scheduleStart: null, durationMin: 30 };
+  // 单次例外：只覆盖当前这一天的日程时刻 / 时长，规则本身与其它发生日一律不动。
+  const over = day ? getOverride(ruleId, day) : null;
+  if (over && day) {
+    f.scheduleStart = over.schedule_start;
+    f.durationMin = over.duration_min;
+  }
   const done = day
     ? db.prepare(
       'SELECT completed_at FROM recurrence_completions WHERE rule_id = ? AND occurrence_date = ?'
@@ -1738,18 +1925,20 @@ function rollRecurringTask(ruleId, opts = {}) {
   const before = [
     task.plan_start, task.plan_end, task.reminder_at, Number(task.completed), task.completed_at,
     Number(task.archived), task.occurrence_date, Number(task.reminder_fired || 0),
+    task.schedule_start || null, Number(task.duration_min) || 30,
   ];
   const after = [
     f.planStart, f.planEnd, f.reminderAt, done ? 1 : 0, done ? done.completed_at : null,
-    0, day || null, nextFired,
+    0, day || null, nextFired, f.scheduleStart || null, f.durationMin,
   ];
   const changed = before.some((v, i) => (v == null ? null : v) !== (after[i] == null ? null : after[i]));
   if (changed) {
     db.prepare(
       `UPDATE tasks SET plan_start = ?, plan_end = ?, reminder_at = ?, completed = ?, completed_at = ?,
-         archived = 0, occurrence_date = ?, reminder_fired = ?, updated_at = ? WHERE id = ?`
+         archived = 0, occurrence_date = ?, reminder_fired = ?, schedule_start = ?, duration_min = ?,
+         updated_at = ? WHERE id = ?`
     ).run(f.planStart, f.planEnd, f.reminderAt, done ? 1 : 0, done ? done.completed_at : null,
-      day || null, nextFired, nowIso(), rule.task_id);
+      day || null, nextFired, f.scheduleStart || null, f.durationMin, nowIso(), rule.task_id);
   }
   return { changed, date: day, taskId: rule.task_id };
 }
@@ -3309,7 +3498,7 @@ function kbStats(kbId = 1) {
 function exportData() {
   return {
     app: 'todo-desktop',
-    schemaVersion: 17,
+    schemaVersion: 18,
     exportedAt: nowIso(),
     groups: db.prepare('SELECT * FROM groups ORDER BY id').all(),
     tags: db.prepare('SELECT * FROM tags ORDER BY id').all(),
@@ -3319,6 +3508,8 @@ function exportData() {
     recurring_rules: db.prepare('SELECT * FROM recurring_rules ORDER BY id').all(),
     recurrence_completions: db.prepare('SELECT * FROM recurrence_completions ORDER BY rule_id, occurrence_date').all(),
     recurrence_skips: db.prepare('SELECT * FROM recurrence_skips ORDER BY rule_id').all(),
+    // 日程单次例外：与打卡 / 跳过同属第一手数据，随备份走
+    recurrence_overrides: db.prepare('SELECT * FROM recurrence_overrides ORDER BY rule_id, occurrence_date').all(),
     // 会议必须过 rowToMeeting：库里 media_paths / todos 是 JSON 文本，
     // 直接导出原始行会让导入时被当成"非数组"清洗成 []，录音路径整段丢掉。
     meetings: db.prepare('SELECT * FROM meetings ORDER BY id').all().map(rowToMeeting),
@@ -3409,9 +3600,9 @@ function importData(data) {
 
     const insTask = db.prepare(
       `INSERT INTO tasks (id, group_id, parent_id, title, notes, attachments, priority, plan_start, plan_end, reminder_at,
-         reminder_fired, completed, completed_at, archived, capture_during_focus, sort_order, created_at, updated_at,
-         recurring_id, occurrence_date, recur_customized)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         schedule_start, duration_min, reminder_fired, completed, completed_at, archived, capture_during_focus,
+         sort_order, created_at, updated_at, recurring_id, occurrence_date, recur_customized)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const seenRecur = new Set();
     for (const t of data.tasks) {
@@ -3426,7 +3617,10 @@ function importData(data) {
       const att = Array.isArray(t.attachments) ? JSON.stringify(t.attachments) : (t.attachments || '[]');
       insTask.run(
         t.id, t.group_id ?? null, t.parent_id ?? null, t.title, t.notes || '', att, t.priority ?? 1,
-        t.plan_start ?? null, planEnd, t.reminder_at ?? null, t.reminder_fired ?? 0,
+        t.plan_start ?? null, planEnd, t.reminder_at ?? null,
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(String(t.schedule_start || '')) ? t.schedule_start : null,
+        Math.min(480, Math.max(5, Number(t.duration_min) || 30)),
+        t.reminder_fired ?? 0,
         t.completed ?? 0, t.completed_at ?? null, t.archived ?? 0, t.capture_during_focus ?? 0, t.sort_order ?? 0,
         t.created_at || t0, t.updated_at || t0,
         t.recurring_id ?? null, t.occurrence_date ?? null, t.recur_customized ?? 0
@@ -3467,6 +3661,17 @@ function importData(data) {
     const insSkip = db.prepare('INSERT OR IGNORE INTO recurrence_skips (rule_id, occurrence_date) VALUES (?, ?)');
     for (const s of data.recurrence_skips || []) {
       if (s.rule_id != null && s.occurrence_date) insSkip.run(s.rule_id, s.occurrence_date);
+    }
+    // 日程单次例外：旧备份没有这张表，循环空数组即可，不报错
+    const insOverride = db.prepare(
+      `INSERT OR IGNORE INTO recurrence_overrides (rule_id, occurrence_date, schedule_start, duration_min)
+       VALUES (?, ?, ?, ?)`
+    );
+    for (const o of data.recurrence_overrides || []) {
+      if (o.rule_id != null && o.occurrence_date) {
+        insOverride.run(o.rule_id, o.occurrence_date, o.schedule_start ?? null,
+          Math.min(480, Math.max(5, Number(o.duration_min) || 30)));
+      }
     }
 
     const insTT = db.prepare('INSERT OR IGNORE INTO task_tags (task_id, tag_id) VALUES (?, ?)');
@@ -3920,6 +4125,12 @@ module.exports = {
   listSkips,
   clearSkips,
   skipOccurrence,
+  listOverrides,
+  getOverride,
+  setOverride,
+  clearOverride,
+  clearOverrides,
+  listScheduleInstances,
   listCompletions,
   setCompletion,
   rollRecurringTask,

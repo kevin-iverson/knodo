@@ -85,6 +85,11 @@ contextBridge.exposeInMainWorld('api', {
     remove: (id) => call('recur:remove', id),
     skips: (id) => call('recur:skips', id),
     clearSkips: (id) => call('recur:clearSkips', id),
+    overrides: (id) => call('recur:overrides', id == null ? null : id),
+    setOverride: (id, date, patch) => call('recur:setOverride', id, date, patch),
+    clearOverride: (id, date) => call('recur:clearOverride', id, date),
+    clearOverrides: (id) => call('recur:clearOverrides', id),
+    instances: (f) => call('timeline:instances', f || {}),
     stats: (id) => call('recur:stats', id),
     sync: () => call('recur:sync'),
     meta: () => call('recur:meta'),
@@ -499,7 +504,7 @@ contextBridge.exposeInMainWorld('api', {
       // 重复事项：File 菜单打开管理面板 / 后台跨天生成后让列表跟上
       'ui:recurrence-manager', 'ui:recurrence-generated',
       // 日历：全局键 Ctrl+Alt+M / File 菜单「归档已完成任务」
-      'ui:calendar', 'ui:archive-done',
+      'ui:calendar', 'ui:timeline', 'ui:archive-done',
       // 启动时的静默检查更新：发现新版只推一条轻提示，详情由 File → 检查更新 打开
       'ui:update-available',
       // 更新状态快照（角标显隐）：静默 / 手动检查完成后主进程都会推一次

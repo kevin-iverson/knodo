@@ -44,6 +44,7 @@ const ACTIONS = [
     def: `Control+Alt+${n}`,
   })),
   { id: 'app.calendar', label: '日历视图', hint: '打开日历视图（再按一次回列表）', def: 'Control+Alt+M' },
+  { id: 'app.timeline', label: '日程视图', hint: '打开日程时间轴（再按一次回列表）', def: 'Control+Alt+T' },
   // 四象日记：J（Journal）。与日历 M 同族，但它是插件功能 —— 关闭时主进程不转发，
   // 也不把窗口顶起来假装「按了有反应」。入口提示里早就写着这组键，必须真的能按。
   { id: 'app.journal', label: '四象日记', hint: '打开日记视图（插件开启时）', def: 'Control+Alt+J' },

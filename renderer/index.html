@@ -19,6 +19,7 @@
   <!-- 所见即所得两态样式：加载在 styles.css 之后，覆盖旧的「预览 / 分栏 / 源码」三态规则 -->
   <link rel="stylesheet" href="css/wysiwyg.css" />
   <link rel="stylesheet" href="css/calendar.css" />
+  <link rel="stylesheet" href="css/timeline.css" />
   <!-- 上班鼓励器 / 工位搭子是插件：css/encourager.css 只在插件开启时由渲染层动态注入 -->
   <link rel="stylesheet" href="css/recurrence.css" />
   <!-- 截图建任务确认卡（.shot-*）：只在卡片打开时才有 DOM，样式独立成文件免得 styles.css 再长 -->
@@ -84,6 +85,9 @@
       <div class="tb-nav" role="group" aria-label="快捷入口" data-i18n-aria="快捷入口">
         <button type="button" class="nav-item tb-cal" data-view="calendar"
                 title="日历视图：月 / 周负载总览（Ctrl+Alt+M）" data-i18n-title="日历视图：月 / 周负载总览（Ctrl+Alt+M）"><span class="nav-ico">🗓</span><span data-i18n="日历">日历</span></button>
+        <!-- 日程：紧挨日历（用户拍板），日 / 周 / 月看每个时间点做什么（Ctrl+Alt+T） -->
+        <button type="button" class="nav-item tb-timeline" data-view="timeline"
+                title="日程视图：日 / 周 / 月看每个时间点做什么（Ctrl+Alt+T）" data-i18n-title="日程视图：日 / 周 / 月看每个时间点做什么（Ctrl+Alt+T）"><span class="nav-ico">⏱</span><span data-i18n="日程">日程</span></button>
         <!-- 统计：用户指定夹在日历与搭子中间（原先在侧栏底部） -->
         <button type="button" class="nav-item tb-stats" data-view="stats"
                 title="统计视图：任务完成情况概览（按分组 / 标签 / 优先级看欠账与产出）"

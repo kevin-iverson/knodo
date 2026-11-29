@@ -400,6 +400,11 @@ function dispatchShortcut(actionId) {
       showWindow();
       if (mainWindow) mainWindow.webContents.send('ui:calendar');
       return;
+    case 'app.timeline':
+      // Ctrl+Alt+T：日程时间轴（渲染层再按一次退回进入前的任务列表）
+      showWindow();
+      if (mainWindow) mainWindow.webContents.send('ui:timeline');
+      return;
     case 'app.journal':
       // Ctrl+Alt+J：日记同样是插件，关闭态直接返回（入口提示里写着这组键，不能按了没反应）
       if (!features.isEnabled('journal')) return;

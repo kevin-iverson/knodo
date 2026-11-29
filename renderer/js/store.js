@@ -9,7 +9,7 @@ const state = {
   tags: [],
   tasks: [],
   // 当前视图
-  view: 'today', // today | upcoming | all | completed | archived | stats | reports
+  view: 'today', // today | upcoming | all | completed | archived | calendar | timeline | stats | reports
   currentGroup: 'all', // 分组筛选（sidebar 分组点击）
   currentTag: null, // 标签筛选
   priorityFilter: 'all', // 'all' | 0..3

@@ -14,6 +14,8 @@
  *   reminderTime: '' | 'HH:mm',     // 空 = 不提醒
  *   reminderOffsetDays: 0..,        // 提前 N 天提醒
  *   dueOffsetDays: 0..,             // 完成日 = 发生日 + N 天
+ *   startTime: '' | 'HH:mm',        // 日程开始时刻；空 = 回退 reminderTime
+ *   durationMin: 5..480,            // 日程时长（分钟），画轴与冲突判定用
  * }
  */
 const {
@@ -34,6 +36,8 @@ const DEFAULT_RULE = Object.freeze({
   reminderTime: '09:00',
   reminderOffsetDays: 0,
   dueOffsetDays: 0,
+  startTime: '',       // 空 = 回退提醒时刻，老规则首屏不空
+  durationMin: 30,
 });
 
 function clampInt(v, min, max, fallback) {
@@ -60,8 +64,10 @@ function cleanIntList(v, { min, max, fallback, allowLast = false, maxLen = 7 }) 
 function normalizeRule(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const freq = FREQS.includes(r.freq) ? r.freq : DEFAULT_RULE.freq;
-  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(r.reminderTime || ''))
-    ? String(r.reminderTime) : (r.reminderTime === '' || r.reminderTime == null ? '' : DEFAULT_RULE.reminderTime);
+  const validTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')) ? String(v) : '';
+  const time = validTime(r.reminderTime) || (r.reminderTime === '' || r.reminderTime == null
+    ? '' : DEFAULT_RULE.reminderTime);
+  const start = validTime(r.startTime);
   const out = {
     freq,
     interval: clampInt(r.interval, 1, 365, DEFAULT_RULE.interval),
@@ -71,6 +77,8 @@ function normalizeRule(raw) {
     reminderTime: time,
     reminderOffsetDays: clampInt(r.reminderOffsetDays, 0, 30, 0),
     dueOffsetDays: clampInt(r.dueOffsetDays, 0, 30, 0),
+    startTime: start,
+    durationMin: clampInt(r.durationMin, 5, 480, DEFAULT_RULE.durationMin),
   };
   // 「法定工作日」是独立频率：等价于每天 + 只保留法定工作日，避免两处开关打架
   if (out.freq === 'workday') out.holidayMode = 'cn';
@@ -151,7 +159,7 @@ function nextOccurrence(rule, from, anchor) {
   return occurrences(r, start, addDays(start, 800), toDay(anchor) || start)[0] || '';
 }
 
-/** 单条实例的派生字段：完成日、提醒时间 */
+/** 单条实例的派生字段：完成日、提醒时间、日程时刻与时长 */
 function instanceFields(rule, occurrenceDate) {
   const r = normalizeRule(rule);
   const day = toDay(occurrenceDate);
@@ -160,7 +168,10 @@ function instanceFields(rule, occurrenceDate) {
   const reminderAt = r.reminderTime
     ? localTimeToIso(addDays(day, -r.reminderOffsetDays), r.reminderTime)
     : null;
-  return { planStart, planEnd, reminderAt };
+  // 日程时刻：显式 startTime 优先；老规则没有则回退到提醒时刻。
+  // 不复用 reminder_at 字段 —— 它是 UTC ISO 的通知语义，重复任务派生且拒写。
+  const scheduleStart = r.startTime || r.reminderTime || null;
+  return { planStart, planEnd, reminderAt, scheduleStart, durationMin: r.durationMin };
 }
 
 /** 人类可读的规则摘要（列表 / 管理面板 / 通知里都用这一份） */
@@ -182,6 +193,10 @@ function describeRule(raw) {
   if (r.reminderTime) {
     bits.push(r.reminderOffsetDays ? `提前 ${r.reminderOffsetDays} 天 ${r.reminderTime} 提醒` : `${r.reminderTime} 提醒`);
   } else bits.push('不提醒');
+  if (r.startTime || r.reminderTime) {
+    const hhmm = r.startTime || r.reminderTime;
+    bits.push(`${hhmm} 开始 · ${r.durationMin} 分钟`);
+  }
   bits.push(r.dueOffsetDays ? `${r.dueOffsetDays} 天内完成` : '当天完成');
   return bits.join(' · ');
 }
