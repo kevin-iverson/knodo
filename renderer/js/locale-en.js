@@ -98,6 +98,7 @@ export const EN = {
     'Sort the list; choose "Manual" to drag task rows into place',
   '智能': 'Smart',
   '截止日期': 'Due date',
+  '时间倒序': 'Newest first',
   '手动（可拖拽）': 'Manual (drag)',
   '手动': 'Manual',
 

@@ -422,6 +422,8 @@ async function openHistoryModal() {
 /* ---------------- 输出模板 ---------------- */
 
 async function openTemplateModal() {
+  // 编辑中的模板 id：null = 新增；内置模板走另存副本（新 id），自定义模板原地改（保留 id）
+  let editingId = null;
   const rowsHtml = () => outputTemplates.map((t) => `
     <label class="rp-tpl-row" data-id="${esc(t.id)}">
       <input type="radio" name="rp-tpl" value="${esc(t.id)}" ${currentTemplate && t.id === currentTemplate.id ? 'checked' : ''} />
@@ -430,6 +432,7 @@ async function openTemplateModal() {
         <span class="rp-tpl-desc">${esc(t.description || '无说明')}</span>
         <span class="rp-tpl-sections">章节：${esc((t.sections || []).join(' / ') || '未指定')}</span>
       </span>
+      <button type="button" class="ghost-btn" data-edit="${esc(t.id)}" title="${t.builtin ? '以内置模板为蓝本另存一份可改的副本' : '编辑这个自定义模板'}">${t.builtin ? '另存可编辑' : '编辑'}</button>
       ${t.builtin ? '' : `<button type="button" class="ghost-btn is-danger" data-del="${esc(t.id)}" title="删除该自定义模板">删除</button>`}
     </label>`).join('');
 
@@ -438,11 +441,12 @@ async function openTemplateModal() {
     className: 'modal-xl rp-tpl-modal',
     okText: '使用所选模板',
     html: `
-      <div class="rp-tpl-hint">模板决定 AI 输出哪些章节、按什么语气写。选择后点「使用所选模板」，下一次生成即生效。</div>
+      <div class="rp-tpl-hint">模板决定 AI 输出哪些章节、按什么语气写。选择后点「使用所选模板」，下一次生成即生效。内置模板不可直接修改，点「另存可编辑」可复制一份再改。</div>
       <div id="rp-tpl-list" class="rp-tpl-list">${rowsHtml() || '<div class="rp-tpl-empty">暂无模板</div>'}</div>
       <div class="rp-tpl-add">
         <button type="button" class="ghost-btn rp-tpl-toggle" id="rp-tpl-toggle" aria-expanded="false" aria-controls="rp-tpl-form">＋ 新增自定义模板</button>
         <div class="rp-tpl-form" id="rp-tpl-form" hidden>
+          <div class="rp-tpl-form-title" id="rp-tpl-form-title">新增自定义模板</div>
           <label>名称<input id="rp-tpl-name" maxlength="40" placeholder="如：季度复盘" /></label>
           <label>说明（可选）<input id="rp-tpl-desc" maxlength="120" placeholder="一句话说明适用场景" /></label>
           <label>章节（用逗号或换行分隔，最多 8 个）<textarea id="rp-tpl-sections" rows="2" maxlength="240" placeholder="数据概览, 做得好的, 待改进, 行动计划"></textarea></label>
@@ -455,14 +459,50 @@ async function openTemplateModal() {
       const repaint = () => { list.innerHTML = rowsHtml() || '<div class="rp-tpl-empty">暂无模板</div>'; };
       const toggle = mask.querySelector('#rp-tpl-toggle');
       const form = mask.querySelector('#rp-tpl-form');
+      const formTitle = mask.querySelector('#rp-tpl-form-title');
+      const addBtn = mask.querySelector('#rp-tpl-add-btn');
+      const nameEl = mask.querySelector('#rp-tpl-name');
+      const descEl = mask.querySelector('#rp-tpl-desc');
+      const sectionsEl = mask.querySelector('#rp-tpl-sections');
+      const instructionEl = mask.querySelector('#rp-tpl-instruction');
+
+      const openForm = (t) => {
+        form.hidden = false;
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.textContent = '− 收起表单';
+        if (t) {
+          editingId = t.builtin ? null : t.id;
+          formTitle.textContent = t.builtin ? `另存可编辑副本：${t.name}` : `编辑模板：${t.name}`;
+          addBtn.textContent = t.builtin ? '另存为自定义模板' : '保存修改';
+          nameEl.value = t.name || '';
+          descEl.value = t.description || '';
+          sectionsEl.value = (t.sections || []).join('，');
+          instructionEl.value = t.instruction || '';
+        } else {
+          editingId = null;
+          formTitle.textContent = '新增自定义模板';
+          addBtn.textContent = '添加到模板列表';
+          nameEl.value = ''; descEl.value = ''; sectionsEl.value = ''; instructionEl.value = '';
+        }
+        nameEl.focus();
+      };
+      const closeForm = () => {
+        form.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.textContent = '＋ 新增自定义模板';
+        editingId = null;
+      };
+
       toggle?.addEventListener('click', () => {
-        const open = form.hidden;
-        form.hidden = !open;
-        toggle.setAttribute('aria-expanded', String(open));
-        toggle.textContent = open ? '− 收起新增表单' : '＋ 新增自定义模板';
-        if (open) form.querySelector('#rp-tpl-name')?.focus();
+        if (!form.hidden) closeForm(); else openForm(null);
       });
       list.addEventListener('click', (e) => {
+        const edit = e.target.closest('[data-edit]');
+        if (edit) {
+          const t = outputTemplates.find((x) => x.id === edit.dataset.edit);
+          if (t) openForm(t);
+          return;
+        }
         const del = e.target.closest('[data-del]');
         if (!del) return;
         const id = del.dataset.del;
@@ -472,36 +512,41 @@ async function openTemplateModal() {
         outputTemplates = outputTemplates.filter((x) => x.id !== id);
         saveCustomTemplates(outputTemplates.filter((x) => !x.builtin));
         if (currentTemplate && currentTemplate.id === id) selectTemplate(outputTemplates[0] && outputTemplates[0].id);
+        if (editingId === id) { editingId = null; closeForm(); }
         repaint();
         toast('已删除自定义模板');
       });
-      mask.querySelector('#rp-tpl-add-btn')?.addEventListener('click', () => {
-        const name = mask.querySelector('#rp-tpl-name').value.trim().slice(0, 40);
-        const instruction = mask.querySelector('#rp-tpl-instruction').value.trim().slice(0, 600);
+      addBtn?.addEventListener('click', () => {
+        const name = nameEl.value.trim().slice(0, 40);
+        const instruction = instructionEl.value.trim().slice(0, 600);
         if (!name) { toast('请填写模板名称'); return; }
         if (!instruction) { toast('请填写输出要求'); return; }
-        const sections = mask.querySelector('#rp-tpl-sections').value
+        const sections = sectionsEl.value
           .split(/[,，、\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
-        const t = {
-          id: `custom-${Date.now().toString(36)}`,
+        const payload = {
           name,
-          description: mask.querySelector('#rp-tpl-desc').value.trim().slice(0, 120),
+          description: descEl.value.trim().slice(0, 120),
           sections,
           instruction,
           builtin: false,
         };
-        outputTemplates.push(t);
-        saveCustomTemplates(outputTemplates.filter((x) => !x.builtin));
-        selectTemplate(t.id);
-        mask.querySelector('#rp-tpl-name').value = '';
-        mask.querySelector('#rp-tpl-desc').value = '';
-        mask.querySelector('#rp-tpl-sections').value = '';
-        mask.querySelector('#rp-tpl-instruction').value = '';
-        form.hidden = true;
-        toggle.setAttribute('aria-expanded', 'false');
-        toggle.textContent = '＋ 新增自定义模板';
-        repaint();
-        toast(`已添加模板「${name}」`);
+        if (editingId) {
+          const idx = outputTemplates.findIndex((x) => x.id === editingId);
+          if (idx >= 0) outputTemplates[idx] = { ...outputTemplates[idx], ...payload };
+          saveCustomTemplates(outputTemplates.filter((x) => !x.builtin));
+          if (currentTemplate && currentTemplate.id === editingId) selectTemplate(editingId);
+          closeForm();
+          repaint();
+          toast(`已更新模板「${name}」`);
+        } else {
+          const t = { id: `custom-${Date.now().toString(36)}`, ...payload };
+          outputTemplates.push(t);
+          saveCustomTemplates(outputTemplates.filter((x) => !x.builtin));
+          selectTemplate(t.id);
+          closeForm();
+          repaint();
+          toast(`已添加模板「${name}」`);
+        }
       });
     },
     onSubmit: (mask) => {

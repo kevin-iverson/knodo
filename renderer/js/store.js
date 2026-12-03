@@ -14,7 +14,7 @@ const state = {
   currentTag: null, // 标签筛选
   priorityFilter: 'all', // 'all' | 0..3
   search: '',
-  // 列表排序方式：smart=智能（默认）/ priority=优先级 / due=截止日期 / manual=手动（可拖拽）
+  // 列表排序方式：smart=智能（默认）/ priority=优先级 / due=截止日期 / dueDesc=时间倒序 / manual=手动（可拖拽）
   sortMode: 'smart',
   // 时间筛选（YYYY-MM-DD，空串表示不限）
   timeFilters: {

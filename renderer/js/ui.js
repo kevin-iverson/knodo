@@ -478,7 +478,7 @@ function bindStaticEvents() {
     });
   });
 
-  // 排序方式（智能 / 优先级 / 截止日期 / 手动）
+  // 排序方式（智能 / 优先级 / 截止日期 / 时间倒序 / 手动）
   const sortSel = document.getElementById('sort-select');
   if (sortSel) {
     sortSel.value = state.sortMode;
@@ -1945,7 +1945,12 @@ function compareTasks(a, b) {
   const aNull = a.plan_end == null;
   const bNull = b.plan_end == null;
   if (aNull !== bNull) return aNull ? 1 : -1; // 无截止日期的排后面
-  if (!aNull && a.plan_end !== b.plan_end) return a.plan_end < b.plan_end ? -1 : 1;
+  // 时间倒序与 main/db.js 的 f.sort === 'dueDesc' 对齐：日期从晚到早，但无日期仍排最后
+  if (!aNull && a.plan_end !== b.plan_end) {
+    return state.sortMode === 'dueDesc'
+      ? (a.plan_end < b.plan_end ? 1 : -1)
+      : (a.plan_end < b.plan_end ? -1 : 1);
+  }
   if (a.priority !== b.priority) return b.priority - a.priority; // 优先级高的在前
   if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
   return a.id - b.id;

@@ -175,7 +175,7 @@ const SNAP = `(() => {
       && en.nav.some((s) => s.includes('Today')) && en.nav.some((s) => s.includes('Upcoming')), en.nav.join(' / '));
     ok('顶栏按钮变英文', en.newTask === '＋ New Task' && en.ai === '🔍 AI Search', `${en.newTask} | ${en.ai}`);
     ok('搜索框 placeholder 变英文', en.searchPh === 'Search tasks / tags…', en.searchPh);
-    ok('排序下拉四项变英文', en.sortOpts.join(',') === 'Smart,Priority,Due date,Manual (drag)', en.sortOpts.join(','));
+    ok('排序下拉五项变英文', en.sortOpts.join(',') === 'Smart,Priority,Due date,Newest first,Manual (drag)', en.sortOpts.join(','));
     ok('窗口按钮 tooltip 变英文', en.minWin === 'Minimize', en.minWin);
     ok('设置齿轮 tooltip 变英文', String(en.settingsTitle).startsWith('Settings'), en.settingsTitle);
     ok('英文态无残留中文（data-i18n 全覆盖）', !en.leftover || en.leftover.length === 0, JSON.stringify(en.leftover));

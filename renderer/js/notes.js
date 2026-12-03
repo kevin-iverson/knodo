@@ -462,6 +462,11 @@ function detailHtml(note) {
           <input class="nt-tag-input" type="text" placeholder="逗号分隔，如：方案，复盘"
                  value="${esc((note.tags || []).map((t) => t.name).join('，'))}" />
         </label>
+        <button type="button" class="nt-ref-chip" id="nt-ref-chip" data-nt-act="refs-jump" hidden
+                title="展开底部的任务引用列表">
+          <span class="nt-ref-chip-ico">🔗</span>
+          <span>被 <b id="nt-ref-count">0</b> 个任务引用</span>
+        </button>
         <span class="nt-meta-info" id="nt-meta-info"></span>
       </div>
       <div class="nt-dp-scroll" tabindex="-1">
@@ -475,8 +480,9 @@ function detailHtml(note) {
           <aside class="nt-toc" id="nt-toc" aria-label="大纲"></aside>
         </div>
         <div class="nt-att" id="nt-att"></div>
-        <div class="nt-refs" id="nt-refs"></div>
       </div>
+      <!-- 引用抽屉常驻在滚动区外、紧贴上底栏：长笔记不必拖到底就能看到 / 展开 -->
+      <section class="nt-refs" id="nt-refs" aria-label="引用了这篇笔记的任务" hidden></section>
       <div class="nt-dp-foot">
         <button class="ghost-btn" data-nt-act="dp-pin">${note.pinned ? '取消置顶' : '📌 置顶'}</button>
         <button class="ghost-btn" data-nt-act="dp-desktop"
@@ -1174,6 +1180,7 @@ function bindModalEvents(mask) {
     else if (act === 'dp-desktop') await toggleDesktopPin();
     else if (act === 'dp-archive') await toggleArchive();
     else if (act === 'dp-delete') await deleteFromDetail();
+    else if (act === 'refs-jump') jumpToRefs();
   });
   mask.addEventListener('input', (e) => {
     if (e.target.closest && (e.target.closest('.nt-find') || !e.target.closest('.nt-dp'))) return;
@@ -1314,6 +1321,7 @@ function bindEvents(root) {
     else if (act === 'dp-export') { await exportCurrentNote(); }
     else if (act === 'dp-archive') { await toggleArchive(); }
     else if (act === 'dp-delete') { await deleteFromDetail(); }
+    else if (act === 'refs-jump') { jumpToRefs(); }
   });
 
   // 输入框混用两种绑定方式会踩坑：
@@ -1888,32 +1896,82 @@ async function afterDelete(id) {
   void id;
 }
 
-/** 底部「引用了这篇笔记的任务」 */
+/** 常驻引用抽屉：≥5 条默认折叠成一行；展开态按笔记 id 记，重绘后保持 */
+const REF_FOLD_LIMIT = 5;
+const refsExpanded = new Set();
+
 async function renderRefs(pane, note) {
   const box = pane.querySelector('#nt-refs');
   if (!box) return;
   const tasks = await api.taskNotes.byNote(note.id).catch(() => []);
-  box.innerHTML = tasks.length
-    ? `<div class="nt-refs-title">被 ${tasks.length} 个任务引用</div>
-       <ul class="nt-ref-list">${tasks.map((t) => `
-         <li data-id="${t.id}">
-           <span class="nt-ref-name">${t.completed ? '✅ ' : ''}${esc(t.title)}</span>
-           <button class="mini-btn" data-nt-act="open-task" data-id="${t.id}">打开</button>
-           <button class="mini-btn" data-nt-act="unlink-task" data-id="${t.id}" data-note="${note.id}">取消关联</button>
-         </li>`).join('')}</ul>`
-    : '<div class="nt-refs-title nt-refs-none">尚未被任何任务引用（可在任务详情里关联）</div>';
+  const expanded = refsExpanded.has(note.id);
+  const foldable = tasks.length >= REF_FOLD_LIMIT;
+  const shown = foldable && !expanded ? [] : tasks;
+
+  // meta 区徽章：数量入口，点击展开抽屉（抽屉就在底栏上方，不需要滚动）
+  const chip = pane.querySelector('#nt-ref-chip');
+  const count = pane.querySelector('#nt-ref-count');
+  if (chip) {
+    chip.hidden = tasks.length === 0;
+    chip.setAttribute('aria-expanded', String(expanded));
+  }
+  if (count) count.textContent = String(tasks.length);
+
+  box.hidden = tasks.length === 0;
+  box.classList.toggle('is-expanded', expanded);
+  box.innerHTML = `
+    <button type="button" class="nt-refs-head" data-nt-act="refs-toggle"
+            aria-expanded="${expanded}" title="${expanded ? '收起引用列表' : '展开引用列表'}">
+      <span class="nt-refs-mark" aria-hidden="true">↗</span>
+      <span class="nt-refs-label">被 ${tasks.length} 个任务引用</span>
+      <span class="nt-refs-meta">${foldable ? (expanded ? '收起' : `展开全部 ${tasks.length} 条`) : '点击查看'}</span>
+      <span class="nt-refs-caret" aria-hidden="true">${expanded ? '▾' : '▸'}</span>
+    </button>
+    ${shown.length ? `<ul class="nt-ref-list">${shown.map((t, i) => `
+      <li>
+        <span class="nt-ref-index" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span>
+        <span class="nt-ref-name" title="${esc(t.title)}">${t.completed ? '✓ ' : ''}${esc(t.title)}</span>
+        <button class="mini-btn" data-nt-act="open-task" data-id="${t.id}">打开</button>
+        <button class="mini-btn" data-nt-act="unlink-task" data-id="${t.id}" data-note="${note.id}">取消关联</button>
+      </li>`).join('')}</ul>` : ''}`;
 
   box.querySelectorAll('[data-nt-act="open-task"]').forEach((b) => {
     b.addEventListener('click', () => openDetail(Number(b.dataset.id)));
   });
   box.querySelectorAll('[data-nt-act="unlink-task"]').forEach((b) => {
-    b.addEventListener('click', async () => {
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
       await api.taskNotes.unlink(Number(b.dataset.id), Number(b.dataset.note));
       notify('已取消任务关联');
       await renderRefs(pane, note);
       onChanged();
     });
   });
+  box.querySelector('[data-nt-act="refs-toggle"]')?.addEventListener('click', () => toggleRefs(note.id));
+}
+
+function toggleRefs(noteId) {
+  if (refsExpanded.has(noteId)) refsExpanded.delete(noteId); else refsExpanded.add(noteId);
+  const pane = detailPane();
+  if (pane && currentNote && currentNote.id === noteId) renderRefs(pane, currentNote);
+}
+
+/** meta 区徽章：展开引用抽屉并给一次短暂视觉脉冲，让视线自然落到常数行高的抽屉上 */
+function jumpToRefs() {
+  const pane = detailPane();
+  const current = currentNote;
+  if (!pane || !current) return;
+  const box = pane.querySelector('#nt-refs');
+  if (!refsExpanded.has(current.id)) {
+    refsExpanded.add(current.id);
+    renderRefs(pane, current);
+  }
+  if (box) {
+    box.classList.remove('is-pulsing');
+    void box.offsetWidth; // 重置动画
+    box.classList.add('is-pulsing');
+    setTimeout(() => box.classList.remove('is-pulsing'), 900);
+  }
 }
 
 function disposeSaver() {

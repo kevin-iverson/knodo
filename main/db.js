@@ -1096,6 +1096,8 @@ function listTasks(f = {}) {
   let order = 't.completed ASC, (t.plan_end IS NULL) ASC, t.plan_end ASC, t.priority DESC, t.sort_order ASC, t.id DESC';
   if (f.sort === 'priority') order = 't.completed ASC, t.priority DESC, (t.plan_end IS NULL) ASC, t.plan_end ASC, t.sort_order ASC';
   if (f.sort === 'due') order = 't.completed ASC, (t.plan_end IS NULL) ASC, t.plan_end ASC, t.priority DESC, t.sort_order ASC';
+  // 时间倒序：与「截止日期」升序互为反向，无日期的仍排最后（避免 NULL 冲到最前）
+  if (f.sort === 'dueDesc') order = 't.completed ASC, (t.plan_end IS NULL) ASC, t.plan_end DESC, t.priority DESC, t.sort_order ASC';
   // 手动排序：优先按 sort_order，其余字段只作兜底。
   // sort_order 一旦被拖拽写入就是 0..n-1 的互不重复值，此时顺序完全由拖拽决定；
   // 从未拖拽过时大家都是默认值，退化成原来的智能排序，不会突然打乱列表。
